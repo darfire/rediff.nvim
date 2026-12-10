@@ -163,6 +163,49 @@ test('split mode: closing base pane turns diff off', function()
   assert(not vim.wo[win].diff)
 end)
 
+test('split mode: wrapped lines stay aligned on screen', function()
+  local long = ('word '):rep(40)
+  vim.fn.writefile({ 'top', 'old ' .. long, 'common1', 'common2', 'tail' }, repo .. '/w.txt')
+  sh(repo, 'git add w.txt && git commit -qm w')
+  vim.fn.writefile({ 'top', 'new short', 'common1', 'added ' .. long, 'common2', 'tail' }, repo .. '/w.txt')
+  vim.cmd('edit w.txt')
+  local win = vim.api.nvim_get_current_win()
+  vim.wo[win].wrap = true
+  vim.cmd('Rediff split')
+  local base_win = vim.fn.win_getid(vim.fn.winnr('h'))
+  assert(vim.wo[base_win].wrap, 'base pane should follow wrap')
+  local function row(w, l)
+    vim.cmd('redraw')
+    return vim.fn.screenpos(w, l, 1).row
+  end
+  -- base: top=1 old=2 common1=3 common2=4 tail=5; file: common1=3 common2=5 tail=6
+  assert(row(base_win, 2) > 0)
+  eq(row(win, 3), row(base_win, 3), 'common1')
+  eq(row(win, 5), row(base_win, 4), 'common2')
+  eq(row(win, 6), row(base_win, 5), 'tail')
+
+  -- Edits re-align.
+  vim.api.nvim_buf_set_lines(0, 1, 2, false, { 'new ' .. long .. long })
+  vim.cmd('doautocmd TextChanged')
+  vim.wait(300, function()
+    return row(win, 3) == row(base_win, 3)
+  end)
+  eq(row(win, 3), row(base_win, 3), 'common1 after edit')
+  eq(row(win, 6), row(base_win, 5), 'tail after edit')
+
+  -- Turning wrap off removes padding in both panes.
+  vim.wo[win].wrap = false
+  vim.wait(300, function()
+    return not vim.wo[base_win].wrap
+  end)
+  vim.wait(200)
+  eq(#vim.api.nvim_buf_get_extmarks(0, require('rediff.split').ns, 0, -1, {}), 0)
+  vim.cmd('Rediff off')
+  vim.cmd('silent! checkout -- w.txt')
+  vim.cmd('bwipe!')
+  vim.cmd('buffer ' .. buf)
+end)
+
 test('untracked file diffs as all-added', function()
   vim.fn.writefile({ 'x', 'y' }, repo .. '/new.txt')
   vim.cmd('edit new.txt')
