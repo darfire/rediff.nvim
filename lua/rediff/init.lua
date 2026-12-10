@@ -1,0 +1,423 @@
+local git = require('rediff.git')
+local inline = require('rediff.inline')
+local split = require('rediff.split')
+
+local M = {}
+
+M.config = {
+  default_mode = 'inline', -- 'inline' | 'split'
+  ref = 'HEAD',
+  algorithm = 'histogram',
+  debounce = 100,
+  signs = { add = '┃', change = '┃', delete = '▁', topdelete = '▔' },
+  keymaps = {
+    toggle = '<leader>rd',
+    inline = '<leader>ri',
+    split = '<leader>rs',
+    ref = '<leader>rr',
+    next_hunk = ']h',
+    prev_hunk = '[h',
+  },
+}
+
+M.ref = M.config.ref
+M.last_mode = M.config.default_mode
+
+-- bufnr -> { mode, base, rows, view, group, timer }
+local active = {}
+
+local function notify(msg, level)
+  vim.notify('rediff: ' .. msg, level or vim.log.levels.INFO)
+end
+
+-- Other plugins can follow rediff through these User autocmds:
+--   RediffToggle  data = { buf, enabled, mode }
+--   RediffRef     data = { ref }
+local function emit(pattern, data)
+  vim.api.nvim_exec_autocmds('User', { pattern = pattern, data = data, modeline = false })
+end
+
+local function cur_buf()
+  return vim.api.nvim_get_current_buf()
+end
+
+local function stop_timer(st)
+  if st.timer then
+    st.timer:stop()
+    st.timer:close()
+    st.timer = nil
+  end
+end
+
+local function render(bufnr)
+  local st = active[bufnr]
+  if st and st.mode == 'inline' and vim.api.nvim_buf_is_loaded(bufnr) then
+    st.rows = inline.render(bufnr, st.base, M.config)
+  end
+end
+
+local function schedule_render(bufnr)
+  local st = active[bufnr]
+  stop_timer(st)
+  st.timer = vim.loop.new_timer()
+  st.timer:start(M.config.debounce, 0, vim.schedule_wrap(function()
+    if active[bufnr] == st then
+      stop_timer(st)
+      render(bufnr)
+    end
+  end))
+end
+
+function M.is_enabled(bufnr)
+  return active[(bufnr == nil or bufnr == 0) and cur_buf() or bufnr] ~= nil
+end
+
+function M.disable(bufnr)
+  bufnr = bufnr or cur_buf()
+  local st = active[bufnr]
+  if not st then
+    return
+  end
+  active[bufnr] = nil
+  stop_timer(st)
+  pcall(vim.api.nvim_del_augroup_by_id, st.group)
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    inline.clear(bufnr)
+  end
+  if st.view then
+    split.close(st.view)
+  end
+  emit('RediffToggle', { buf = bufnr, enabled = false })
+end
+
+function M.enable(bufnr, mode)
+  bufnr = bufnr or cur_buf()
+  mode = mode or M.last_mode
+  local path = vim.api.nvim_buf_get_name(bufnr)
+  if path == '' or vim.bo[bufnr].buftype ~= '' then
+    return notify('not a file buffer', vim.log.levels.WARN)
+  end
+  local base, err = git.base_lines(path, M.ref)
+  if not base then
+    return notify(err, vim.log.levels.ERROR)
+  end
+
+  M.disable(bufnr)
+  M.last_mode = mode
+  local st = { mode = mode, base = base, rows = {} }
+  active[bufnr] = st
+  st.group = vim.api.nvim_create_augroup('rediff_buf_' .. bufnr, { clear = true })
+
+  local function au(events, fn)
+    vim.api.nvim_create_autocmd(events, { group = st.group, buffer = bufnr, callback = fn })
+  end
+  au({ 'BufWritePost', 'FocusGained' }, function()
+    M.refresh(bufnr)
+  end)
+  au({ 'BufUnload', 'BufWipeout' }, function()
+    M.disable(bufnr)
+  end)
+
+  if mode == 'inline' then
+    au({ 'TextChanged', 'TextChangedI' }, function()
+      schedule_render(bufnr)
+    end)
+    vim.api.nvim_create_autocmd('VimResized', {
+      group = st.group,
+      callback = function()
+        render(bufnr)
+      end,
+    })
+    render(bufnr)
+  else
+    local win = vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_get_current_win()
+      or vim.fn.bufwinid(bufnr)
+    if win == -1 then
+      active[bufnr] = nil
+      vim.api.nvim_del_augroup_by_id(st.group)
+      return notify('buffer is not visible', vim.log.levels.WARN)
+    end
+    local name = ('rediff://%s/%s'):format(M.ref, git.relpath(path))
+    st.view = split.open(win, base, name, function()
+      if active[bufnr] == st then
+        st.view = nil
+        M.disable(bufnr)
+      end
+    end)
+    au('BufWinLeave', function()
+      M.disable(bufnr)
+    end)
+  end
+  emit('RediffToggle', { buf = bufnr, enabled = true, mode = mode })
+end
+
+function M.toggle(bufnr)
+  bufnr = bufnr or cur_buf()
+  if active[bufnr] then
+    M.disable(bufnr)
+  else
+    M.enable(bufnr)
+  end
+end
+
+-- Re-reads the base version from git (e.g. after a commit).
+function M.refresh(bufnr)
+  bufnr = bufnr or cur_buf()
+  local st = active[bufnr]
+  if not st then
+    return
+  end
+  local base, err = git.base_lines(vim.api.nvim_buf_get_name(bufnr), M.ref)
+  if not base then
+    return notify(err, vim.log.levels.ERROR)
+  end
+  st.base = base
+  if st.view then
+    split.update(st.view, base)
+  else
+    render(bufnr)
+  end
+end
+
+function M.get_ref()
+  return M.ref
+end
+
+-- opts.silent: no message on success. Returns true when the ref was set.
+function M.set_ref(ref, opts)
+  local name = vim.api.nvim_buf_get_name(cur_buf())
+  local dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
+  local ok, err = git.resolve(dir, ref)
+  if not ok then
+    notify(err, vim.log.levels.ERROR)
+    return false
+  end
+  M.ref = ref
+  for bufnr, st in pairs(active) do
+    if st.view then
+      -- The base pane is named after the ref, so rebuild it.
+      M.enable(bufnr, 'split')
+    else
+      M.refresh(bufnr)
+    end
+  end
+  emit('RediffRef', { ref = ref })
+  if not (opts and opts.silent) then
+    notify('diffing against ' .. ref)
+  end
+  return true
+end
+
+-- Sets the ref chosen by the user and shows the diff (inline) if it is off.
+local function choose_ref(ref)
+  local bufnr = cur_buf()
+  if M.set_ref(ref) and not active[bufnr] and vim.bo[bufnr].buftype == ''
+    and vim.api.nvim_buf_get_name(bufnr) ~= '' then
+    M.enable(bufnr, 'inline')
+  end
+end
+
+function M.pick_ref()
+  local name = vim.api.nvim_buf_get_name(cur_buf())
+  local dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
+  local items = {
+    { label = 'Uncommitted changes (HEAD)', ref = 'HEAD' },
+    { label = 'Unstaged changes (INDEX)', ref = 'INDEX' },
+  }
+  local def = git.default_branch(dir)
+  if def then
+    items[#items + 1] = { label = 'Merge-base with ' .. def, ref = 'merge-base:' .. def }
+  end
+  for _, b in ipairs(git.branches(dir)) do
+    items[#items + 1] = { label = 'Branch  ' .. b, branch = b }
+  end
+  for _, c in ipairs(git.commits(dir, 30)) do
+    items[#items + 1] = { label = 'Commit  ' .. c.sha .. '  ' .. c.subject, ref = c.sha }
+  end
+  items[#items + 1] = { label = 'Other…', custom = true }
+
+  vim.ui.select(items, {
+    prompt = 'Diff against (now ' .. M.ref .. '):',
+    format_item = function(it)
+      return it.label
+    end,
+  }, function(it)
+    if not it then
+      return
+    end
+    if it.custom then
+      vim.ui.input({ prompt = 'Ref (rev, INDEX, merge-base:<rev>): ' }, function(ref)
+        if ref and ref ~= '' then
+          choose_ref(vim.trim(ref))
+        end
+      end)
+    elseif it.branch then
+      vim.ui.select({ 'tip', 'merge-base' }, {
+        prompt = it.branch .. ':',
+        format_item = function(x)
+          return x == 'tip' and ('Tip of ' .. it.branch) or ('Merge-base of HEAD and ' .. it.branch)
+        end,
+      }, function(choice)
+        if choice then
+          choose_ref(choice == 'tip' and it.branch or ('merge-base:' .. it.branch))
+        end
+      end)
+    else
+      choose_ref(it.ref)
+    end
+  end)
+end
+
+local function jump(dir)
+  local bufnr = cur_buf()
+  local st = active[bufnr]
+  if not st then
+    return notify('diff is off', vim.log.levels.WARN)
+  end
+  if st.view then
+    vim.cmd('normal! ' .. vim.v.count1 .. (dir > 0 and ']c' or '[c'))
+    return
+  end
+  render(bufnr)
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local rows = st.rows
+  for _ = 1, vim.v.count1 do
+    local target
+    for i = dir > 0 and 1 or #rows, dir > 0 and #rows or 1, dir do
+      if (dir > 0 and rows[i] > row) or (dir < 0 and rows[i] < row) then
+        target = rows[i]
+        break
+      end
+    end
+    if not target then
+      break
+    end
+    row = target
+  end
+  vim.cmd("normal! m'")
+  vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+end
+
+function M.next_hunk()
+  jump(1)
+end
+
+function M.prev_hunk()
+  jump(-1)
+end
+
+-- Command -------------------------------------------------------------------
+
+local subcommands = {
+  toggle = function() M.toggle() end,
+  inline = function() M.enable(nil, 'inline') end,
+  split = function() M.enable(nil, 'split') end,
+  off = function() M.disable() end,
+  refresh = function() M.refresh() end,
+  next = function() M.next_hunk() end,
+  prev = function() M.prev_hunk() end,
+  ref = function(args)
+    if args[1] then
+      choose_ref(args[1])
+    else
+      M.pick_ref()
+    end
+  end,
+}
+
+function M.command(o)
+  local args = vim.deepcopy(o.fargs)
+  local sub = table.remove(args, 1) or 'toggle'
+  local fn = subcommands[sub]
+  if not fn then
+    return notify('unknown subcommand: ' .. sub, vim.log.levels.ERROR)
+  end
+  fn(args, o)
+end
+
+function M.complete(arglead, cmdline)
+  local words = vim.split(cmdline, '%s+', { trimempty = false })
+  if #words <= 2 then
+    local names = vim.tbl_keys(subcommands)
+    table.sort(names)
+    return vim.tbl_filter(function(n)
+      return vim.startswith(n, arglead)
+    end, names)
+  end
+  if words[2] == 'ref' and #words == 3 then
+    local refs = { 'HEAD', 'INDEX' }
+    for _, b in ipairs(git.branches(vim.fn.getcwd())) do
+      refs[#refs + 1] = b
+      refs[#refs + 1] = 'merge-base:' .. b
+    end
+    return vim.tbl_filter(function(n)
+      return vim.startswith(n, arglead)
+    end, refs)
+  end
+  return {}
+end
+
+-- Setup ---------------------------------------------------------------------
+
+local function highlights()
+  local function link(name, to)
+    vim.api.nvim_set_hl(0, name, { link = to, default = true })
+  end
+  local function pick(...)
+    for _, g in ipairs({ ... }) do
+      if vim.fn.hlexists(g) == 1 then
+        return g
+      end
+    end
+  end
+  link('RediffAdd', 'DiffAdd')
+  link('RediffChange', 'DiffChange')
+  link('RediffDelete', 'DiffDelete')
+  link('RediffAddSign', pick('Added', 'DiffAdd'))
+  link('RediffChangeSign', pick('Changed', 'DiffChange'))
+  link('RediffDeleteSign', pick('Removed', 'DiffDelete'))
+end
+
+local function keymaps(km)
+  if not km then
+    return
+  end
+  local function map(modes, lhs, rhs, desc)
+    if lhs then
+      vim.keymap.set(modes, lhs, rhs, { desc = 'rediff: ' .. desc, silent = true })
+    end
+  end
+  map('n', km.toggle, M.toggle, 'toggle diff')
+  map('n', km.inline, function() M.enable(nil, 'inline') end, 'inline diff')
+  map('n', km.split, function() M.enable(nil, 'split') end, 'split diff')
+  map('n', km.ref, M.pick_ref, 'pick ref')
+  map('n', km.next_hunk, M.next_hunk, 'next hunk')
+  map('n', km.prev_hunk, M.prev_hunk, 'previous hunk')
+end
+
+local initialized = false
+
+function M.init()
+  if initialized then
+    return
+  end
+  initialized = true
+  highlights()
+  local group = vim.api.nvim_create_augroup('rediff', { clear = true })
+  vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = highlights })
+end
+
+function M.setup(opts)
+  opts = opts or {}
+  if opts.keymaps == false then
+    M.config.keymaps = false
+    opts.keymaps = nil
+  end
+  M.config = vim.tbl_deep_extend('force', M.config, opts)
+  M.ref = M.config.ref
+  M.last_mode = M.config.default_mode
+  M.init()
+  keymaps(M.config.keymaps)
+end
+
+return M
