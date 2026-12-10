@@ -1,4 +1,4 @@
-# rediff
+# rediff.nvim
 
 Git diff skin for Neovim (0.10+). Shows the changes in the buffer you are
 editing, inline or side by side, against any ref. The file stays fully editable.
@@ -9,14 +9,14 @@ editing, inline or side by side, against any ref. The file stays fully editable.
   uses filler lines, which the cursor also skips.
 - Turning the diff off removes everything; the buffer is left untouched.
 
-For review comments, see [xamine](../xamine), which works with rediff when both
+For review comments, see [xamine.nvim](../xamine.nvim), which works with rediff when both
 are installed.
 
 ## Install
 
 ```lua
 -- lazy.nvim
-{ 'you/rediff', opts = {} }
+{ 'you/rediff.nvim', opts = {} }
 -- or
 require('rediff').setup()
 ```
