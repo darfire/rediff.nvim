@@ -8,6 +8,8 @@ editing, inline or side by side, against any ref. The file stays fully editable.
 - **Split**: a read-only base pane on the left, using Neovim's diff mode. Alignment
   uses filler lines, which the cursor also skips.
 - Turning the diff off removes everything; the buffer is left untouched.
+- The diff stays on as you move between files: any file you open in that window
+  gets it too, in the same mode, until you turn it off there.
 
 For review comments, see [xamine.nvim](../xamine.nvim), which works with rediff when both
 are installed.

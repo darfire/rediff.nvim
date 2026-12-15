@@ -72,8 +72,21 @@ function M.is_enabled(bufnr)
   return active[(bufnr == nil or bufnr == 0) and cur_buf() or bufnr] ~= nil
 end
 
-function M.disable(bufnr)
+-- A window where the diff was turned on keeps it for every file opened in it
+-- (w:rediff_follow = mode) until the user turns it off.
+local function set_follow(bufnr, mode)
+  for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+    vim.w[win].rediff_follow = mode
+  end
+end
+
+-- opts.keep: internal teardown (buffer left the window, unloaded, re-enable);
+-- the window keeps following.
+function M.disable(bufnr, opts)
   bufnr = bufnr or cur_buf()
+  if not (opts and opts.keep) then
+    set_follow(bufnr, nil)
+  end
   local st = active[bufnr]
   if not st then
     return
@@ -90,19 +103,26 @@ function M.disable(bufnr)
   emit('RediffToggle', { buf = bufnr, enabled = false })
 end
 
-function M.enable(bufnr, mode)
+-- opts.win: window to use for split mode. opts.silent: no warnings.
+function M.enable(bufnr, mode, opts)
   bufnr = bufnr or cur_buf()
   mode = mode or M.last_mode
+  opts = opts or {}
+  local function warn(msg, level)
+    if not opts.silent then
+      notify(msg, level)
+    end
+  end
   local path = vim.api.nvim_buf_get_name(bufnr)
   if path == '' or vim.bo[bufnr].buftype ~= '' then
-    return notify('not a file buffer', vim.log.levels.WARN)
+    return warn('not a file buffer', vim.log.levels.WARN)
   end
   local base, err = git.base_lines(path, M.ref)
   if not base then
-    return notify(err, vim.log.levels.ERROR)
+    return warn(err, vim.log.levels.ERROR)
   end
 
-  M.disable(bufnr)
+  M.disable(bufnr, { keep = true })
   M.last_mode = mode
   local st = { mode = mode, base = base, rows = {} }
   active[bufnr] = st
@@ -115,7 +135,7 @@ function M.enable(bufnr, mode)
     M.refresh(bufnr)
   end)
   au({ 'BufUnload', 'BufWipeout' }, function()
-    M.disable(bufnr)
+    M.disable(bufnr, { keep = true })
   end)
 
   if mode == 'inline' then
@@ -130,12 +150,13 @@ function M.enable(bufnr, mode)
     })
     render(bufnr)
   else
-    local win = vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_get_current_win()
+    local win = opts.win
+      or (vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_get_current_win())
       or vim.fn.bufwinid(bufnr)
     if win == -1 then
       active[bufnr] = nil
       vim.api.nvim_del_augroup_by_id(st.group)
-      return notify('buffer is not visible', vim.log.levels.WARN)
+      return warn('buffer is not visible', vim.log.levels.WARN)
     end
     local name = ('rediff://%s/%s'):format(M.ref, git.relpath(path))
     st.view = split.open(win, base, name, function()
@@ -145,9 +166,10 @@ function M.enable(bufnr, mode)
       end
     end)
     au('BufWinLeave', function()
-      M.disable(bufnr)
+      M.disable(bufnr, { keep = true })
     end)
   end
+  set_follow(bufnr, mode)
   emit('RediffToggle', { buf = bufnr, enabled = true, mode = mode })
 end
 
@@ -405,6 +427,27 @@ function M.init()
   highlights()
   local group = vim.api.nvim_create_augroup('rediff', { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = highlights })
+  -- Carry the diff over to the next file opened in a following window.
+  vim.api.nvim_create_autocmd('BufWinEnter', {
+    group = group,
+    callback = function(a)
+      local win = vim.api.nvim_get_current_win()
+      if not vim.w[win].rediff_follow then
+        return
+      end
+      vim.schedule(function()
+        local buf = a.buf
+        if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf
+          or active[buf] or vim.bo[buf].buftype ~= '' or vim.api.nvim_buf_get_name(buf) == '' then
+          return
+        end
+        local mode = vim.w[win].rediff_follow
+        if mode then
+          M.enable(buf, mode, { win = win, silent = true })
+        end
+      end)
+    end,
+  })
 end
 
 function M.setup(opts)
