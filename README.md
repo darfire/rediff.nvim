@@ -59,6 +59,7 @@ require('rediff').setup({
   ref = 'HEAD',
   algorithm = 'histogram',      -- vim.text.diff algorithm
   debounce = 100,               -- ms before re-rendering while typing
+  statusline = true,            -- show the indicator if 'statusline' is unset
   signs = { add = '┃', change = '┃', delete = '▁', topdelete = '▔' },
   keymaps = { toggle = '<leader>rd', --[[ ... ]] next_hunk = ']h' },
   -- keymaps = false              -- no keymaps; set one to false to skip it
@@ -68,6 +69,19 @@ require('rediff').setup({
 Highlight groups (all `default` links, so you can override them): `RediffAdd`,
 `RediffChange`, `RediffDelete`, `RediffAddSign`, `RediffChangeSign`,
 `RediffDeleteSign`.
+
+## Statusline
+
+While the diff is on, the statusline shows `[rediff i HEAD]`: the mode
+(`i` inline, `s` split) and the ref. This is added automatically only if
+`'statusline'` is unset (Neovim's default) or is xamine.nvim's default. With a
+custom statusline, add the component yourself:
+
+```lua
+vim.o.statusline = "%f %m%=%{v:lua.require'rediff'.statusline()} %l,%c"
+-- lualine
+sections = { lualine_x = { function() return require('rediff').statusline() end } }
+```
 
 ## API
 
@@ -79,6 +93,7 @@ For other plugins (all functions are on `require('rediff')`):
 | `set_ref(ref, { silent })` | change the ref; returns `false` if it doesn't resolve |
 | `enable(buf, mode)` / `disable(buf)` / `toggle(buf)` | control the diff |
 | `is_enabled(buf)` | whether the diff is on |
+| `statusline(buf)` | `'[rediff i HEAD]'`, or `''` when off |
 
 `User` autocmds:
 

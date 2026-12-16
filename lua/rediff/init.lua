@@ -9,6 +9,7 @@ M.config = {
   ref = 'HEAD',
   algorithm = 'histogram',
   debounce = 100,
+  statusline = true, -- add the indicator to 'statusline' if it is unset
   signs = { add = '┃', change = '┃', delete = '▁', topdelete = '▔' },
   keymaps = {
     toggle = '<leader>rd',
@@ -35,6 +36,7 @@ end
 --   RediffRef     data = { ref }
 local function emit(pattern, data)
   vim.api.nvim_exec_autocmds('User', { pattern = pattern, data = data, modeline = false })
+  vim.cmd('redrawstatus!')
 end
 
 local function cur_buf()
@@ -70,6 +72,19 @@ end
 
 function M.is_enabled(bufnr)
   return active[(bufnr == nil or bufnr == 0) and cur_buf() or bufnr] ~= nil
+end
+
+-- '[rediff i HEAD]' (i/s = inline/split), '' when off.
+function M.statusline(bufnr)
+  if bufnr == nil or bufnr == 0 then
+    local win = vim.g.statusline_winid
+    bufnr = win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) or cur_buf()
+  end
+  local st = active[bufnr]
+  if not st then
+    return ''
+  end
+  return ('[rediff %s %s]'):format(st.mode == 'split' and 's' or 'i', M.ref)
 end
 
 -- A window where the diff was turned on keeps it for every file opened in it
@@ -461,6 +476,19 @@ function M.setup(opts)
   M.last_mode = M.config.default_mode
   M.init()
   keymaps(M.config.keymaps)
+  -- Default statusline plus indicator; merges with xamine's.
+  if M.config.statusline then
+    local function sl(parts)
+      return '%<%f %h%w%m%r%=' .. parts .. '%-14.(%l,%c%V%) %P'
+    end
+    local own = "%(%{v:lua.require'rediff'.statusline()} %)"
+    local xamine = "%(%{v:lua.require'xamine'.statusline()} %)"
+    if vim.o.statusline == '' then
+      vim.o.statusline = sl(own)
+    elseif vim.o.statusline == sl(xamine) then
+      vim.o.statusline = sl(xamine .. own)
+    end
+  end
 end
 
 return M
