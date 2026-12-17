@@ -37,10 +37,46 @@ require('rediff').setup()
 | `:Rediff ref INDEX` | unstaged changes |
 | `:Rediff ref <commit\|branch>` | any commit, branch or tag |
 | `:Rediff ref merge-base:<branch>` | merge-base of HEAD and branch (PR-style) |
+| `:Rediff files` | toggle the changed-files sidebar (`open` / `close` / `refresh`) |
 
 The ref is shared, so changing it refreshes every buffer that has a diff on.
 Choosing a ref with `:Rediff ref` also turns the diff on (inline) in the
 current buffer if it was off.
+
+## Changed files sidebar
+
+`:Rediff files` opens a tree of the files changed against the ref on the left
+(committed, staged, unstaged and untracked):
+
+```
+ merge-base:main  5 files  +48 -12
+▾ lua/rediff/
+    M git.lua +40 -2
+    A files.lua +6
+  D old.txt -10
+  R new.md ← old.md
+  ? notes.txt +2
+```
+
+Status: `A` added, `?` untracked, `M` modified, `D` deleted, `R` renamed,
+`T` type change; then lines added/removed, `bin` for binary files.
+Directories that only hold one directory are shown as one row (`a/b/c/`).
+
+| Key | Action |
+|---|---|
+| `<CR>` / `o` / double-click | open the file (in the last used window) or fold the dir |
+| `p` | open, keep the cursor in the sidebar |
+| `<Tab>` / `za`, `zc`, `zo` | toggle / fold / unfold the dir (or the file's dir) |
+| `zM` / `zR` | fold / unfold all |
+| `R` | refresh |
+| `r` | pick ref |
+| `q` | close |
+| `g?` | help |
+
+Opened files get the diff (in the last used mode) if it is not already on.
+A deleted file opens as a read-only view of its old content. The list refreshes
+on save, on focus and when the ref changes, and the cursor follows the file you
+are editing.
 
 ## Default keymaps
 
@@ -49,6 +85,7 @@ current buffer if it was off.
 | `<leader>rd` | toggle diff |
 | `<leader>ri` / `<leader>rs` | inline / split |
 | `<leader>rr` | pick ref |
+| `<leader>rf` | toggle changed-files sidebar |
 | `]h` / `[h` | next / previous hunk |
 
 ## Configuration
@@ -61,6 +98,7 @@ require('rediff').setup({
   debounce = 100,               -- ms before re-rendering while typing
   statusline = true,            -- show the indicator if 'statusline' is unset
   signs = { add = '┃', change = '┃', delete = '▁', topdelete = '▔' },
+  files = { width = 35, focus = true, auto_diff = true },
   keymaps = { toggle = '<leader>rd', --[[ ... ]] next_hunk = ']h' },
   -- keymaps = false              -- no keymaps; set one to false to skip it
 })
@@ -68,7 +106,9 @@ require('rediff').setup({
 
 Highlight groups (all `default` links, so you can override them): `RediffAdd`,
 `RediffChange`, `RediffDelete`, `RediffAddSign`, `RediffChangeSign`,
-`RediffDeleteSign`.
+`RediffDeleteSign`; sidebar: `RediffFilesAdded`, `RediffFilesModified`,
+`RediffFilesDeleted`, `RediffFilesDir`, `RediffFilesFold`, `RediffFilesHeader`,
+`RediffFilesHint`.
 
 ## Statusline
 

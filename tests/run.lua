@@ -305,6 +305,71 @@ test('diff follows to the next file in the window until turned off', function()
   assert(not rediff.is_enabled(buf))
 end)
 
+test('files sidebar: tree, hints, fold, open, toggle', function()
+  vim.cmd('silent! only')
+  local files = require('rediff.files')
+  local r2 = vim.fn.tempname()
+  vim.fn.mkdir(r2 .. '/a/b/c', 'p')
+  sh(r2, 'git init -q -b main && git config user.email t@t && git config user.name t')
+  vim.fn.writefile({ '1', '2', '3' }, r2 .. '/a/b/c/x.txt')
+  vim.fn.writefile({ 'old', 'file', 'content', 'here' }, r2 .. '/gone.txt')
+  vim.fn.writefile({ 'r1', 'r2', 'r3', 'r4', 'r5' }, r2 .. '/ren.txt')
+  sh(r2, 'git add . && git commit -qm v1')
+  vim.fn.writefile({ '1', 'TWO', '3', '4' }, r2 .. '/a/b/c/x.txt')
+  sh(r2, 'rm gone.txt && git mv ren.txt moved.txt')
+  vim.fn.writefile({ 'new' }, r2 .. '/untracked.txt')
+  vim.cmd('cd ' .. r2)
+  vim.cmd('edit ' .. r2 .. '/moved.txt')
+  rediff.set_ref('HEAD', { silent = true })
+  rediff.last_mode = 'inline'
+  local file_win = vim.api.nvim_get_current_win()
+
+  vim.cmd('Rediff files')
+  assert(files.is_open(), 'sidebar open')
+  local sb = files._state.buf
+  local sw = vim.api.nvim_get_current_win()
+  eq(vim.api.nvim_win_get_buf(sw), sb, 'focus in sidebar')
+  eq(vim.api.nvim_buf_get_lines(sb, 0, -1, false), {
+    ' HEAD  4 files  +3 -5',
+    '▾ a/b/c/',
+    '    M x.txt +2 -1',
+    '  D gone.txt -4',
+    '  R moved.txt ← ren.txt',
+    '  ? untracked.txt +1',
+  })
+  eq(vim.api.nvim_win_get_cursor(sw)[1], 5, 'cursor starts on current file')
+
+  -- Fold the dir (from the file inside it), then unfold.
+  vim.api.nvim_win_set_cursor(sw, { 3, 0 })
+  vim.cmd('normal za')
+  eq(vim.api.nvim_buf_get_lines(sb, 1, 3, false), { '▸ a/b/c/', '  D gone.txt -4' })
+  vim.cmd('normal zR')
+  eq(vim.api.nvim_buf_line_count(sb), 6)
+
+  -- Open a file: lands in the file window with the diff on.
+  vim.api.nvim_win_set_cursor(sw, { 3, 0 })
+  vim.cmd('normal \r')
+  eq(vim.api.nvim_get_current_win(), file_win, 'opened in the file window')
+  eq(vim.fn.expand('%:t'), 'x.txt')
+  assert(rediff.is_enabled(0), 'diff turned on')
+
+  -- Deleted file opens read-only with its old content.
+  vim.api.nvim_set_current_win(sw)
+  vim.api.nvim_win_set_cursor(sw, { 4, 0 })
+  vim.cmd('normal \r')
+  eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'old', 'file', 'content', 'here' })
+  eq(vim.bo.modifiable, false)
+
+  -- Ref change refreshes the list.
+  rediff.set_ref('INDEX', { silent = true })
+  eq(vim.api.nvim_buf_get_lines(sb, 0, 1, false)[1]:match('^ INDEX'), ' INDEX')
+
+  vim.cmd('Rediff files')
+  assert(not files.is_open(), 'toggled closed')
+  rediff.disable(vim.fn.bufnr(r2 .. '/a/b/c/x.txt'))
+  vim.fn.delete(r2, 'rf')
+end)
+
 print(('\n%d passed, %d failed'):format(passed, failures))
 vim.fn.delete(repo, 'rf')
 vim.cmd(failures > 0 and 'cquit 1' or 'qall!')

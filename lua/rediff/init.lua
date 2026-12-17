@@ -11,11 +11,17 @@ M.config = {
   debounce = 100,
   statusline = true, -- add the indicator to 'statusline' if it is unset
   signs = { add = '┃', change = '┃', delete = '▁', topdelete = '▔' },
+  files = {
+    width = 35,
+    focus = true, -- move the cursor into the sidebar when it opens
+    auto_diff = true, -- turn the diff on for files opened from the sidebar
+  },
   keymaps = {
     toggle = '<leader>rd',
     inline = '<leader>ri',
     split = '<leader>rs',
     ref = '<leader>rr',
+    files = '<leader>rf',
     next_hunk = ']h',
     prev_hunk = '[h',
   },
@@ -223,7 +229,7 @@ end
 -- opts.silent: no message on success. Returns true when the ref was set.
 function M.set_ref(ref, opts)
   local name = vim.api.nvim_buf_get_name(cur_buf())
-  local dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
+  local dir = (name ~= '' and vim.bo.buftype == '') and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
   local ok, err = git.resolve(dir, ref)
   if not ok then
     notify(err, vim.log.levels.ERROR)
@@ -256,7 +262,7 @@ end
 
 function M.pick_ref()
   local name = vim.api.nvim_buf_get_name(cur_buf())
-  local dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
+  local dir = (name ~= '' and vim.bo.buftype == '') and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
   local items = {
     { label = 'Uncommitted changes (HEAD)', ref = 'HEAD' },
     { label = 'Unstaged changes (INDEX)', ref = 'INDEX' },
@@ -353,6 +359,14 @@ local subcommands = {
   refresh = function() M.refresh() end,
   next = function() M.next_hunk() end,
   prev = function() M.prev_hunk() end,
+  files = function(args)
+    local files = require('rediff.files')
+    local sub = args[1] or 'toggle'
+    if not files[sub] or not vim.tbl_contains({ 'toggle', 'open', 'close', 'refresh' }, sub) then
+      return notify('usage: :Rediff files [toggle|open|close|refresh]', vim.log.levels.ERROR)
+    end
+    files[sub]()
+  end,
   ref = function(args)
     if args[1] then
       choose_ref(args[1])
@@ -380,6 +394,11 @@ function M.complete(arglead, cmdline)
     return vim.tbl_filter(function(n)
       return vim.startswith(n, arglead)
     end, names)
+  end
+  if words[2] == 'files' and #words == 3 then
+    return vim.tbl_filter(function(n)
+      return vim.startswith(n, arglead)
+    end, { 'close', 'open', 'refresh', 'toggle' })
   end
   if words[2] == 'ref' and #words == 3 then
     local refs = { 'HEAD', 'INDEX' }
@@ -413,6 +432,13 @@ local function highlights()
   link('RediffAddSign', pick('Added', 'DiffAdd'))
   link('RediffChangeSign', pick('Changed', 'DiffChange'))
   link('RediffDeleteSign', pick('Removed', 'DiffDelete'))
+  link('RediffFilesAdded', 'RediffAddSign')
+  link('RediffFilesModified', 'RediffChangeSign')
+  link('RediffFilesDeleted', 'RediffDeleteSign')
+  link('RediffFilesDir', 'Directory')
+  link('RediffFilesFold', 'NonText')
+  link('RediffFilesHeader', 'Title')
+  link('RediffFilesHint', 'Comment')
 end
 
 local function keymaps(km)
@@ -430,6 +456,7 @@ local function keymaps(km)
   map('n', km.ref, M.pick_ref, 'pick ref')
   map('n', km.next_hunk, M.next_hunk, 'next hunk')
   map('n', km.prev_hunk, M.prev_hunk, 'previous hunk')
+  map('n', km.files, function() require('rediff.files').toggle() end, 'changed files')
 end
 
 local initialized = false
